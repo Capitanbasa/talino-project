@@ -93,7 +93,12 @@ async function main() {
 
   const child = spawn(process.execPath, [join(ROOT, 'server', 'index.js')], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT) },
+    env: {
+      ...process.env,
+      DATA_BACKEND: 'json',
+      STATIC_SNAPSHOT_MODE: 'true',
+      PORT: String(PORT),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

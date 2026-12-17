@@ -263,6 +263,9 @@ or JSON documents in the BigQuery `documents` table when
 ## Deploying the demo (GitHub Pages)
 
 `.github/workflows/deploy.yml` publishes a read-only copy on every push to `main`.
+Snapshot generation uses the local seeded JSON store in a loopback-only,
+read-only API mode, so it does not require BigQuery credentials or a session
+secret.
 
 1. In the repo, open **Settings → Pages → Build and deployment** and set
    **Source** to **GitHub Actions**. A branch source serves the raw source
