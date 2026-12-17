@@ -1,12 +1,12 @@
 # TALINO — Client Insights Dashboard
 
-A self-contained, locally-run insights dashboard demo for TALINO. It replaces the
-raw-number Looker Studio report with a readable client view: campaign and LANU
-performance, social listening, and one plain-language AI summary per section that
-a human reviews and approves before it is shown.
+A locally-run insights dashboard demo for TALINO. It replaces the raw-number
+Looker Studio report with a readable client view: campaign and LANU performance,
+social listening, and one plain-language AI summary per section that a human
+reviews and approves before it is shown.
 
-Built for the **ZYN Philippines** demo. Runs on your laptop with two commands and
-requires no login, database, or Docker.
+Built for the **ZYN Philippines** demo. User accounts are stored in BigQuery;
+report documents can use BigQuery or local JSON for development.
 
 ---
 
@@ -14,18 +14,109 @@ requires no login, database, or Docker.
 
 ```bash
 npm install
-cp .env.example .env      # optional — the demo works without an API key
+Copy-Item .env.example .env
+# Set SESSION_SECRET to a random value; authenticate with Google ADC (below).
+npm run migrate:bigquery
+npm run users:add -- --username admin --role admin
 npm run demo
 ```
 
 `npm run demo` starts the API on `http://localhost:3001` and the client on
 `http://localhost:5173` (the client proxies `/api`). Vite opens the browser.
 
-If you ever need the seed data back:
+### BigQuery setup
+
+Configure Google Application Default Credentials. On Windows, run
+`gcloud auth application-default login` in PowerShell; if `gcloud` is not on
+PATH but installed in the default location, use:
+
+```powershell
+& 'C:\Program Files (x86)\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd' auth application-default login
+```
+
+For deployment, use workload identity or an attached service account. The
+identity needs BigQuery job access plus dataset/table creation and data-edit
+permissions. Set these values in `.env`:
+
+```env
+DATA_BACKEND=bigquery
+BIGQUERY_PROJECT_ID=kumon-reporting
+BIGQUERY_DATASET=talino_samples
+BIGQUERY_LOCATION=asia-southeast1
+SESSION_SECRET=<random secret of at least 32 bytes>
+```
+
+Generate the session secret locally with:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+The server stores client documents in `documents`, report JSON rows in
+`report_documents`, and login accounts in `auth_users`. Each report row has a
+`client_slug`, `report_id`, `document_name`, and JSON-string `payload`, so
+reports from multiple clients share one table and remain queryable. Passwords
+are stored as per-user salted scrypt hashes; the signing secret stays in `.env`
+and is never stored in BigQuery.
+
+Upload the current report data and seed JSON with:
 
 ```bash
+npm run migrate:bigquery
+```
+
+This migration upserts every local JSON document under `data/store/` into
+BigQuery. Report files become separate rows in `report_documents`, keyed by
+`report_id` and `document_name`, with `client_slug` copied from `report.json`;
+client definitions such as `clients/zyn.json` remain in `documents`. Existing
+report rows in `documents` are removed after the migration succeeds. Seed
+assets are placed under `sample-assets/`. A client user's `client_slug` must
+match the `slug` in its `clients/<slug>.json` document and the `client` field on
+its reports; the account CLI checks that the client document exists.
+To also upload the raw source CSVs, run
+`npm run migrate:bigquery -- --include-source`. Back up or retain the local data
+before migrating. The campaign report data includes figures extracted from the
+ZYN client report; source CSVs may also contain internal links. Review the
+content and Cloud access controls before migrating. The app uses BigQuery as its
+source of truth after `DATA_BACKEND=bigquery`; it will not silently fall back to
+local JSON. The document payloads are JSON strings, queryable with
+`JSON_VALUE(PARSE_JSON(payload), '$.field')`.
+
+### User accounts
+
+There are no default login credentials. Create the first admin after setting up
+ADC and migrating the report data. The CLI asks for passwords in a hidden
+interactive prompt; never put passwords in command arguments or `.env`.
+
+```bash
+# Create an admin (can access all clients and the workspace)
+npm run users:add -- --username admin --role admin
+
+# Create a client user restricted to one client slug
+npm run users:add -- --username client-user --role client --client zyn
+
+# Disable an account, re-enable it, or reset its password
+npm run users:disable -- --username client-user
+npm run users:enable -- --username client-user
+npm run users:reset-password -- --username client-user
+```
+
+Admins can also manage accounts in the app at `#/workspace/users`: add accounts,
+edit username/role/client assignment/status, change passwords, or delete
+accounts. The page and its API require an admin session; the last active admin
+cannot be disabled, demoted, or deleted. Client accounts can read reports only
+for their assigned client; only admins can access the workspace or make changes.
+API requests are authenticated with an HttpOnly, signed session cookie.
+Account disablement takes effect within 30 seconds for active sessions.
+
+If you ever need the seed data back in local JSON:
+
+```bash
+# Set DATA_BACKEND=json in .env first
 npm run demo:reset
 ```
+
+Account authentication still requires BigQuery and ADC in local-JSON mode.
 
 Then open:
 
@@ -38,7 +129,6 @@ Then open:
 
 The two route groups are deliberately separate: `#/report/...` is what a client
 sees, `#/workspace/...` is internal (import, AI review, data quality, audit log).
-Login can be added later without changing URLs.
 
 ---
 
@@ -99,7 +189,7 @@ model, and prompt version.
 server/
   index.js              Express API (reports, import, AI, quality, audit)
   lib/
-    store.js            Atomic JSON read/write under data/store/
+    store.js            Local JSON or BigQuery document storage
     csv-import.js       CSV parsing + normalizers for the 6 report files
     data-quality.js     Duplicates, copied metrics, EMV outliers, tag checks
     metrics.js          Single source of truth for every computed number
@@ -117,6 +207,7 @@ src/
   styles/main.css       Tailwind v4 tokens, dark mode, print, motion
 scripts/
   reset.js              Rebuilds the demo store from data/source-pdf
+  migrate-bigquery.js   Uploads local reports and sample assets to BigQuery
   make-sample-listening.js  Seeded synthetic listening dataset
 data/
   source-pdf/           CSVs extracted from the client's report (see its README)
@@ -126,9 +217,11 @@ data/
 
 ### Storage
 
-Everything is a JSON file under `data/store/`. Writes are atomic (temp file +
-rename) so a crash cannot leave a half-written report. This keeps the demo
-inspectable and makes a later move to a database a single-module change.
+User accounts are always stored in BigQuery, so ADC and `BIGQUERY_PROJECT_ID`
+must be configured even when developing with local report data. Report
+documents use atomic JSON files under `data/store/` when `DATA_BACKEND=json`,
+or JSON documents in the BigQuery `documents` table when
+`DATA_BACKEND=bigquery`.
 
 ---
 
@@ -156,6 +249,11 @@ inspectable and makes a later move to a database a single-module change.
 | `npm run dev:server` | API only |
 | `npm run dev:client` | Vite only |
 | `npm run demo:reset` | Rebuild seed store |
+| `npm run migrate:bigquery` | Upload report and seed data |
+| `npm run users:add -- --username <name> --role admin` | Add an admin account |
+| `npm run users:disable -- --username <name>` | Disable an account |
+| `npm run users:enable -- --username <name>` | Re-enable an account |
+| `npm run users:reset-password -- --username <name>` | Reset an account password |
 | `npm run seed:listening` | Regenerate synthetic mentions (seeded, deterministic) |
 | `npm run build` | Production bundle |
 | `npm run preview` | Preview the production build |
@@ -173,7 +271,9 @@ inspectable and makes a later move to a database a single-module change.
    responses into `public/demo-data/`, builds with `base=/talino/` and
    `VITE_STATIC_DEMO=true`, then deploys `dist/`.
 
-The site is **read-only**. Pages has no Node server, so the client reads the
+The GitHub Pages site is **public and read-only**; BigQuery authentication and
+client-level access controls do not apply to static files. Do not publish
+private client data in that build. Pages has no Node server, so the client reads the
 JSON snapshot instead of `/api`: reports, charts, AI summaries and the audit
 log display normally, while importing CSVs, generating AI copy and approving
 summaries report that the demo build cannot write. Run `npm run demo` locally
@@ -202,12 +302,9 @@ VITE_STATIC_DEMO=true npm run build && npm run preview
 
 ## Before this goes live
 
-1. Add authentication and put the workspace behind it.
-2. Replace JSON files with a database; keep `metrics.js` as the only calculation
-   layer.
-3. Switch `AI_PROVIDER` to `claude` and confirm the client's data-processing
+1. Use the authenticated server build for private data; static GitHub Pages
+   snapshots are public.
+2. Switch `AI_PROVIDER` to `claude` and confirm the client's data-processing
    terms.
-4. Remove or replace the synthetic listening dataset with a real export.
-5. Reconcile `format_mix.csv` with the platform totals.
-6. Do **not** host this publicly in its current form — there is no login and the
-   API trusts every caller.
+3. Remove or replace the synthetic listening dataset with a real export.
+4. Reconcile `format_mix.csv` with the platform totals.

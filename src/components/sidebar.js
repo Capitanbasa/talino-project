@@ -6,6 +6,7 @@
 import { icon } from '../lib/icons.js';
 import { currentPath } from '../lib/router.js';
 import { assetUrl } from '../lib/asset.js';
+import { isAdmin, isStaticDemo, logout } from '../lib/auth.js';
 
 function getTheme() {
   return localStorage.getItem('theme') || 'system';
@@ -27,6 +28,7 @@ export function renderSidebar() {
 
   const path = currentPath();
   const theme = getTheme();
+  const isInternal = isAdmin();
 
   const navItems = [
     {
@@ -43,13 +45,26 @@ export function renderSidebar() {
       href: '#/workspace',
       label: 'Workspace',
       icon: icon.settings,
-      match: /^\/workspace/,
+      match: /^\/workspace(?!\/users$)/,
       tile: 'from-accent-violet/25 to-accent-pink/15 text-accent-violet ring-accent-violet/25',
       activeTile: 'from-accent-violet/45 to-accent-pink/25 text-accent-violet ring-accent-violet/50',
       rail: 'from-accent-violet to-accent-pink',
       activeRow: 'bg-accent-violet/15 ring-1 ring-accent-violet/30 shadow-sm shadow-accent-violet/10',
     },
+    {
+      href: '#/workspace/users',
+      label: 'User management',
+      icon: icon.users,
+      match: /^\/workspace\/users$/,
+      tile: 'from-accent-sky/25 to-accent-violet/15 text-accent-sky ring-accent-sky/25',
+      activeTile: 'from-accent-sky/45 to-accent-violet/25 text-accent-sky ring-accent-sky/50',
+      rail: 'from-accent-sky to-accent-violet',
+      activeRow: 'bg-accent-sky/15 ring-1 ring-accent-sky/30 shadow-sm shadow-accent-sky/10',
+    },
   ];
+  const visibleNavItems = isInternal
+    ? navItems.filter(item => item.href !== '#/workspace/users' || !isStaticDemo())
+    : navItems.filter(item => item.href === '#/');
 
   sidebar.innerHTML = `
     <!-- Mobile top bar -->
@@ -61,7 +76,7 @@ export function renderSidebar() {
         <span class="font-display font-bold text-sm text-gradient">TALINO</span>
       </div>
       <div class="flex items-center gap-1.5">
-        ${navItems.map(item => `
+        ${visibleNavItems.map(item => `
           <a href="${item.href}" class="p-2 rounded-lg transition-colors ${path.match(item.match) ? `bg-linear-to-br ${item.activeTile} ring-1 shadow-sm` : 'text-ink-muted hover:text-ink hover:bg-white/10'}" aria-label="${item.label}" title="${item.label}">
             ${item.icon}
           </a>
@@ -69,6 +84,9 @@ export function renderSidebar() {
         <button id="theme-toggle-mobile" class="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-white/10 transition-colors" aria-label="Toggle theme">
           ${theme === 'dark' ? icon.moon : theme === 'light' ? icon.sun : icon.monitor}
         </button>
+        ${!isStaticDemo() ? `<button id="logout-mobile" class="p-2 rounded-lg text-ink-muted hover:text-negative hover:bg-white/10 transition-colors" aria-label="Sign out" title="Sign out">
+          ${icon.externalLink}
+        </button>` : ''}
       </div>
     </div>
     <div class="lg:hidden h-14"></div>
@@ -90,7 +108,7 @@ export function renderSidebar() {
       <nav class="flex-1 p-3">
         <p class="px-3 pb-2 pt-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-faint">Navigate</p>
         <div class="space-y-1.5">
-          ${navItems.map(item => `
+          ${visibleNavItems.map(item => `
             <a href="${item.href}" class="relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium transition-all ${
               path.match(item.match)
                 ? `${item.activeRow} text-ink`
@@ -107,14 +125,19 @@ export function renderSidebar() {
       </nav>
 
       <div class="p-3 space-y-3 border-t border-border">
-        <a href="#/workspace/import" class="group flex items-center gap-2.5 p-2.5 rounded-xl bg-linear-to-r from-brand-primary/20 via-accent-violet/15 to-brand-secondary/20 ring-1 ring-white/10 hover:ring-brand-primary/40 hover:shadow-sm hover:shadow-black/20 transition-all">
+        ${isInternal ? `<a href="#/workspace/import" class="group flex items-center gap-2.5 p-2.5 rounded-xl bg-linear-to-r from-brand-primary/20 via-accent-violet/15 to-brand-secondary/20 ring-1 ring-white/10 hover:ring-brand-primary/40 hover:shadow-sm hover:shadow-black/20 transition-all">
           <span class="grid place-items-center w-7 h-7 rounded-lg bg-white/10 text-brand-primary ring-1 ring-white/20 [&_svg]:w-4 [&_svg]:h-4">${icon.upload}</span>
           <span class="min-w-0">
             <span class="block text-xs font-semibold text-ink">New report</span>
             <span class="block text-[10px] text-ink-muted">Import data</span>
           </span>
           <span class="ml-auto text-ink-faint group-hover:text-brand-primary transition-colors [&_svg]:w-3.5 [&_svg]:h-3.5">${icon.chevronRight}</span>
-        </a>
+        </a>` : ''}
+
+        ${!isStaticDemo() ? `<button id="logout-desktop" class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-medium text-ink-muted transition hover:bg-negative/10 hover:text-negative">
+          <span class="grid h-8 w-8 place-items-center rounded-lg bg-white/5 ring-1 ring-white/10 [&_svg]:h-4 [&_svg]:w-4">${icon.externalLink}</span>
+          Sign out
+        </button>` : ''}
 
         <div class="flex items-center gap-1 bg-white/5 rounded-xl p-1 ring-1 ring-inset ring-white/10" role="radiogroup" aria-label="Theme">
           ${[
@@ -154,6 +177,12 @@ export function renderSidebar() {
       renderSidebar();
     });
   }
+
+  const mobileLogout = sidebar.querySelector('#logout-mobile');
+  if (mobileLogout) mobileLogout.addEventListener('click', () => logout().catch(err => window.alert(err.message)));
+
+  const desktopLogout = sidebar.querySelector('#logout-desktop');
+  if (desktopLogout) desktopLogout.addEventListener('click', () => logout().catch(err => window.alert(err.message)));
 }
 
 // Listen for system theme changes

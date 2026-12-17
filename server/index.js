@@ -2,10 +2,25 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import multer from 'multer';
-import { readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
 
-import { readJSON, writeJSON, storePath, projectRoot, ensureDir } from './lib/store.js';
+import { readJSON, writeJSON, listJSONFiles, listJSONTree, initStore } from './lib/store.js';
+import {
+  addUser,
+  AccountManagementError,
+  authenticateCredentials,
+  canAccessClient,
+  checkLoginRateLimit,
+  clearLoginRateLimit,
+  clearSessionCookie,
+  deleteUser,
+  initUserStore,
+  listUsers,
+  requireAuthentication,
+  resetUserPassword,
+  setSessionCookie,
+  updateUser,
+  validateSessionSecret,
+} from './lib/auth.js';
 import { parseCSV } from './lib/csv-import.js';
 import { formatMoney, formatCount, kpiForPrompt } from './lib/format.js';
 
@@ -51,9 +66,6 @@ const PORT = process.env.PORT || 3001;
 app.use(cors());
 app.use(express.json());
 
-// Serve uploaded / generated data files if needed
-app.use('/data', express.static(join(projectRoot(), 'data')));
-
 // Multer — memory storage for CSV uploads
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -66,18 +78,69 @@ function generateReportId() {
 
 /** List JSON files in a store directory, returning parsed contents */
 function listStoreDir(relDir) {
-  const absDir = storePath(relDir);
-  if (!existsSync(absDir)) return [];
-  const files = readdirSync(absDir).filter(f => f.endsWith('.json'));
-  return files.map(f => {
-    const data = readJSON(join(relDir, f));
-    return data;
-  }).filter(Boolean);
+  return listJSONFiles(relDir).then(entries => entries.map(entry => entry.data));
 }
 
 /** Read a report's report.json */
-function getReport(id) {
+function getReport(id, req = null) {
+  if (req?.authorizedReport?.id === id) return Promise.resolve(req.authorizedReport);
   return readJSON(`reports/${id}/report.json`);
+}
+
+async function authorizeClientScope(req, res, next) {
+  try {
+    if (req.user.role === 'client' && req.method !== 'GET') {
+      return res.status(403).json({ error: 'Client accounts have read-only access.' });
+    }
+
+    if (req.user.role === 'client' && /\/audit$/.test(req.path)) {
+      return res.status(404).json({ error: 'Not found' });
+    }
+
+    const clientMatch = req.path.match(/^\/clients\/([^/]+)$/);
+    if (clientMatch && !canAccessClient(req.user, decodeURIComponent(clientMatch[1]))) {
+      return res.status(404).json({ error: 'Client not found' });
+    }
+
+    const reportMatch = req.path.match(/^\/reports\/([^/]+)/);
+    if (reportMatch) {
+      const reportId = decodeURIComponent(reportMatch[1]);
+      const report = await getReport(reportId);
+      if (!report || !canAccessClient(req.user, report.client)) {
+        return res.status(404).json({ error: 'Report not found' });
+      }
+      req.authorizedReport = report;
+    }
+
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required.' });
+  }
+  next();
+}
+
+async function requireClientProfile(clientSlug) {
+  if (typeof clientSlug !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(clientSlug)) {
+    throw new AccountManagementError('Choose a valid client.');
+  }
+  const client = await readJSON(`clients/${clientSlug}.json`);
+  if (!client || client.slug !== clientSlug) {
+    throw new AccountManagementError(`Client "${clientSlug}" does not exist.`);
+  }
+}
+
+function respondUserManagementError(res, operation, error) {
+  const status = error instanceof AccountManagementError ? error.statusCode : 500;
+  if (status >= 500) console.error(`${operation} error:`, error);
+  res.status(status).json({
+    error: status >= 500 ? 'User management failed.' : error.message,
+  });
 }
 
 /** Check if AI is available */
@@ -113,13 +176,118 @@ function sendSSE(res, event) {
   res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
+app.post('/api/auth/login', async (req, res) => {
+  const rateLimitKey = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkLoginRateLimit(rateLimitKey)) {
+    return res.status(429).json({ error: 'Too many sign-in attempts. Try again later.' });
+  }
+
+  try {
+    const user = await authenticateCredentials(req.body?.username, req.body?.password);
+    if (!user) return res.status(401).json({ error: 'Invalid username or password.' });
+
+    clearLoginRateLimit(rateLimitKey);
+    setSessionCookie(res, req, user);
+    const { sessionVersion, ...safeUser } = user;
+    res.json({ user: safeUser });
+  } catch (err) {
+    console.error('POST /api/auth/login error:', err);
+    res.status(500).json({ error: 'Unable to sign in right now.' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(res, req);
+  res.status(204).end();
+});
+
+app.use('/api', requireAuthentication, authorizeClientScope);
+
+app.get('/api/auth/me', (req, res) => {
+  res.json({ user: req.user });
+});
+
+app.get('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    res.json(await listUsers());
+  } catch (error) {
+    respondUserManagementError(res, 'GET /api/admin/users', error);
+  }
+});
+
+app.post('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (body.role === 'client') await requireClientProfile(body.client_slug);
+    const user = await addUser({
+      username: body.username,
+      password: body.password,
+      role: body.role,
+      clientSlug: body.role === 'client' ? body.client_slug : null,
+    });
+    res.status(201).json({ user });
+  } catch (error) {
+    respondUserManagementError(res, 'POST /api/admin/users', error);
+  }
+});
+
+app.patch('/api/admin/users/:username', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const currentUsername = req.params.username.trim().toLowerCase();
+    const current = (await listUsers()).find(user => user.username === currentUsername);
+    if (!current) throw new AccountManagementError(`User "${currentUsername}" does not exist.`, 404);
+    if (currentUsername === req.user.username) {
+      throw new AccountManagementError('Edit your own password separately; another admin must change your account details.', 409);
+    }
+
+    const role = body.role ?? current.role;
+    const clientSlug = role === 'client'
+      ? body.client_slug ?? current.client_slug
+      : null;
+    if (role === 'client') await requireClientProfile(clientSlug);
+
+    const user = await updateUser(currentUsername, {
+      username: body.username,
+      role: body.role,
+      clientSlug,
+      isActive: body.is_active,
+    });
+    res.json({ user });
+  } catch (error) {
+    respondUserManagementError(res, `PATCH /api/admin/users/${req.params.username}`, error);
+  }
+});
+
+app.put('/api/admin/users/:username/password', requireAdmin, async (req, res) => {
+  try {
+    const password = req.body?.password;
+    await resetUserPassword(req.params.username, password);
+    res.status(204).end();
+  } catch (error) {
+    respondUserManagementError(res, `PUT /api/admin/users/${req.params.username}/password`, error);
+  }
+});
+
+app.delete('/api/admin/users/:username', requireAdmin, async (req, res) => {
+  try {
+    await deleteUser(req.params.username, req.user.username);
+    res.status(204).end();
+  } catch (error) {
+    respondUserManagementError(res, `DELETE /api/admin/users/${req.params.username}`, error);
+  }
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 //  ROUTES — Clients
 // ═══════════════════════════════════════════════════════════════════════════
 
-app.get('/api/clients', (req, res) => {
+app.get('/api/clients', async (req, res) => {
   try {
-    const clients = listStoreDir('clients');
+    let clients = await listStoreDir('clients');
+    if (req.user.role === 'client') {
+      clients = clients.filter(client => client.slug === req.user.client_slug);
+    }
     res.json(clients);
   } catch (err) {
     console.error('GET /api/clients error:', err);
@@ -127,9 +295,12 @@ app.get('/api/clients', (req, res) => {
   }
 });
 
-app.get('/api/clients/:slug', (req, res) => {
+app.get('/api/clients/:slug', async (req, res) => {
   try {
-    const data = readJSON(`clients/${req.params.slug}.json`);
+    if (!canAccessClient(req.user, req.params.slug)) {
+      return res.status(404).json({ error: 'Client not found' });
+    }
+    const data = await readJSON(`clients/${req.params.slug}.json`);
     if (!data) return res.status(404).json({ error: 'Client not found' });
     res.json(data);
   } catch (err) {
@@ -142,19 +313,14 @@ app.get('/api/clients/:slug', (req, res) => {
 //  ROUTES — Reports
 // ═══════════════════════════════════════════════════════════════════════════
 
-app.get('/api/reports', (req, res) => {
+app.get('/api/reports', async (req, res) => {
   try {
-    // Reports are stored as reports/{id}/report.json — enumerate subdirs
-    const reportsDir = storePath('reports');
-    let reports = [];
-    if (existsSync(reportsDir)) {
-      const dirs = readdirSync(reportsDir, { withFileTypes: true })
-        .filter(d => d.isDirectory())
-        .map(d => d.name);
-
-      reports = dirs
-        .map(id => readJSON(`reports/${id}/report.json`))
-        .filter(Boolean);
+    const entries = await listJSONTree('reports');
+    let reports = entries
+      .filter(entry => /^([^/]+)\/report\.json$/.test(entry.name))
+      .map(entry => entry.data);
+    if (req.user.role === 'client') {
+      reports = reports.filter(report => report.client === req.user.client_slug);
     }
 
     // Optional client filter
@@ -170,7 +336,7 @@ app.get('/api/reports', (req, res) => {
   }
 });
 
-app.post('/api/reports', (req, res) => {
+app.post('/api/reports', async (req, res) => {
   try {
     const { client, title, period_start, period_end, is_sample } = req.body;
 
@@ -193,11 +359,10 @@ app.post('/api/reports', (req, res) => {
     };
 
     // Create report directory and save
-    ensureDir(storePath(`reports/${id}`));
-    writeJSON(`reports/${id}/report.json`, report);
+    await writeJSON(`reports/${id}/report.json`, report);
 
     if (appendAudit) {
-      appendAudit(id, { action: 'report_created', details: { title, client } });
+      await appendAudit(id, { action: 'report_created', details: { title, client } });
     }
 
     res.status(201).json(report);
@@ -207,9 +372,9 @@ app.post('/api/reports', (req, res) => {
   }
 });
 
-app.get('/api/reports/:id', (req, res) => {
+app.get('/api/reports/:id', async (req, res) => {
   try {
-    const report = getReport(req.params.id);
+    const report = await getReport(req.params.id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
     res.json(report);
   } catch (err) {
@@ -218,9 +383,9 @@ app.get('/api/reports/:id', (req, res) => {
   }
 });
 
-app.patch('/api/reports/:id', (req, res) => {
+app.patch('/api/reports/:id', async (req, res) => {
   try {
-    const report = getReport(req.params.id);
+    const report = await getReport(req.params.id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const allowedFields = ['status', 'ai_allowed', 'title', 'period_start', 'period_end', 'is_sample'];
@@ -235,9 +400,9 @@ app.patch('/api/reports/:id', (req, res) => {
       updates.ai_allowed_at = new Date().toISOString();
     }
     const updated = { ...report, ...updates, updated_at: new Date().toISOString() };
-    writeJSON(`reports/${req.params.id}/report.json`, updated);
+    await writeJSON(`reports/${req.params.id}/report.json`, updated);
 
-    appendAudit?.(req.params.id, {
+    await appendAudit?.(req.params.id, {
       action: updates.ai_allowed !== undefined ? 'toggle_ai' : 'report_updated',
       target: 'report.json',
       details: updates,
@@ -250,10 +415,10 @@ app.patch('/api/reports/:id', (req, res) => {
   }
 });
 
-app.get('/api/reports/:id/data/:file', (req, res) => {
+app.get('/api/reports/:id/data/:file', async (req, res) => {
   try {
     const { id, file } = req.params;
-    const data = readJSON(`reports/${id}/${file}.json`);
+    const data = await readJSON(`reports/${id}/${file}.json`);
     if (!data) return res.status(404).json({ error: `Data file "${file}" not found` });
     res.json(data);
   } catch (err) {
@@ -269,7 +434,7 @@ app.get('/api/reports/:id/data/:file', (req, res) => {
 app.post('/api/reports/:id/import', upload.array('files'), async (req, res) => {
   try {
     const { id } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (!req.files || req.files.length === 0) {
@@ -287,12 +452,12 @@ app.post('/api/reports/:id/import', upload.array('files'), async (req, res) => {
 
       // The PDF's top_posts.csv becomes the report's campaign_posts file.
       const storeName = type === 'top_posts' ? 'campaign_posts' : type;
-      writeJSON(`reports/${id}/${storeName}.json`, data);
+      await writeJSON(`reports/${id}/${storeName}.json`, data);
 
       imported.push({ filename: file.originalname, type, rows: data.length });
 
       if (appendAudit) {
-        appendAudit(id, {
+        await appendAudit(id, {
           action: 'import',
           target: file.originalname,
           details: `${data.length} rows as ${storeName}.json`,
@@ -301,10 +466,10 @@ app.post('/api/reports/:id/import', upload.array('files'), async (req, res) => {
     }
 
     // Run cross-file quality checks once everything is saved.
-    const posts = readJSON(`reports/${id}/campaign_posts.json`) || [];
-    const mentions = readJSON(`reports/${id}/mentions.json`) || [];
-    const tagFile = readJSON(`reports/${id}/ai_tags.json`);
-    const client = loadClientConfig(report);
+    const posts = await readJSON(`reports/${id}/campaign_posts.json`) || [];
+    const mentions = await readJSON(`reports/${id}/mentions.json`) || [];
+    const tagFile = await readJSON(`reports/${id}/ai_tags.json`);
+    const client = await loadClientConfig(report);
     const qualityIssues = runAllChecks ? runAllChecks({
       posts,
       mentions,
@@ -312,10 +477,10 @@ app.post('/api/reports/:id/import', upload.array('files'), async (req, res) => {
       allowedValues: { sentiments: ['positive','neutral','negative'], emotions: ['joy','excitement','trust','surprise','neutral','sadness','anger','disgust','fear'], topics: client.topic_list },
     }) : [];
 
-    writeJSON(`reports/${id}/data_quality.json`, qualityIssues);
+    await writeJSON(`reports/${id}/data_quality.json`, qualityIssues);
 
     // Keep the report in a valid status; only 'updated' changes.
-    writeJSON(`reports/${id}/report.json`, {
+    await writeJSON(`reports/${id}/report.json`, {
       ...report,
       status: report.status === 'ready' ? 'ready' : 'draft',
       updated: new Date().toISOString(),
@@ -331,7 +496,7 @@ app.post('/api/reports/:id/import', upload.array('files'), async (req, res) => {
 app.post('/api/reports/:id/import/preview', upload.array('files'), async (req, res) => {
   try {
     const { id } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (!req.files || req.files.length === 0) {
@@ -385,14 +550,14 @@ app.get('/api/ai/status', (req, res) => {
 });
 
 /** Shared guard: check AI availability and report permissions */
-function guardAI(req, res) {
+async function guardAI(req, res) {
   const status = getAIStatus();
   if (!status.available) {
     res.status(503).json({ error: 'Add GEMINI_API_KEY to .env to enable AI' });
     return null;
   }
 
-  const report = getReport(req.params.id);
+  const report = await getReport(req.params.id, req);
   if (!report) {
     res.status(404).json({ error: 'Report not found' });
     return null;
@@ -411,8 +576,8 @@ function guardAI(req, res) {
 
 // ── AI: helpers ─────────────────────────────────────────────────────────────
 
-function loadClientConfig(report) {
-  return readJSON(`clients/${report.client}.json`) || {
+async function loadClientConfig(report) {
+  return await readJSON(`clients/${report.client}.json`) || {
     slug: report.client,
     name: report.client,
     topic_list: ['other'],
@@ -420,28 +585,37 @@ function loadClientConfig(report) {
   };
 }
 
-function buildSectionNumbers(reportId) {
+async function buildSectionNumbers(reportId) {
   const out = {};
-  const mentions = readJSON(`reports/${reportId}/mentions.json`);
-  const posts = readJSON(`reports/${reportId}/campaign_posts.json`) || [];
-  const kpis = readJSON(`reports/${reportId}/kpis.json`) || [];
-  const lanus = readJSON(`reports/${reportId}/lanus.json`) || [];
-  const formatMix = readJSON(`reports/${reportId}/format_mix.json`) || [];
-  const campaignShare = readJSON(`reports/${reportId}/campaign_share.json`) || [];
-  const ploom = readJSON(`reports/${reportId}/ploom_mentions.json`) || [];
-  const quality = readJSON(`reports/${reportId}/data_quality.json`) || [];
+  const [mentions, posts, kpis, lanus, formatMix, campaignShare, ploom, quality] = await Promise.all([
+    readJSON(`reports/${reportId}/mentions.json`),
+    readJSON(`reports/${reportId}/campaign_posts.json`),
+    readJSON(`reports/${reportId}/kpis.json`),
+    readJSON(`reports/${reportId}/lanus.json`),
+    readJSON(`reports/${reportId}/format_mix.json`),
+    readJSON(`reports/${reportId}/campaign_share.json`),
+    readJSON(`reports/${reportId}/ploom_mentions.json`),
+    readJSON(`reports/${reportId}/data_quality.json`),
+  ]);
+  const postRows = posts || [];
+  const kpiRows = kpis || [];
+  const lanuRows = lanus || [];
+  const formatRows = formatMix || [];
+  const campaignRows = campaignShare || [];
+  const ploomRows = ploom || [];
+  const qualityRows = quality || [];
 
-  if (kpis.length) {
-    const ytd = kpis.find(k => k.period === '2026 YTD') || null;
-    const allTime = kpis.find(k => k.period === 'All time') || null;
-    const prior = kpis.find(k => /previous|prior|2025 ytd/i.test(k.period)) || null;
+  if (kpiRows.length) {
+    const ytd = kpiRows.find(k => k.period === '2026 YTD') || null;
+    const allTime = kpiRows.find(k => k.period === 'All time') || null;
+    const prior = kpiRows.find(k => /previous|prior|2025 ytd/i.test(k.period)) || null;
     const current = ytd || allTime;
     out.overview = {
       current: kpiForPrompt(current),
       previous: prior ? kpiForPrompt(prior) : null,
       note: 'All time is cumulative, not a comparison period. Do not present it as growth.',
     };
-    out.lanu_leaderboard = lanus.slice(0, 10).map(l => ({
+    out.lanu_leaderboard = lanuRows.slice(0, 10).map(l => ({
       rank: l.rank,
       name: l.name,
       posts: l.posts,
@@ -449,16 +623,16 @@ function buildSectionNumbers(reportId) {
       emv_display: formatMoney(l.emv_php),
     }));
     out.format_mix = {
-      rows: formatMix.map(f => ({ platform: f.platform, format: f.format, posts_approx: f.posts_approx })),
+      rows: formatRows.map(f => ({ platform: f.platform, format: f.format, posts_approx: f.posts_approx })),
       note: 'Approximate proportions; rows sum above the actual post total. Do not sum them.',
     };
     out.campaigns = {
       total_posts: current?.posts ?? null,
       total_posts_display: current ? formatCount(current.posts) : null,
-      share_of_voice_top: campaignShare.slice(0, 10),
+      share_of_voice_top: campaignRows.slice(0, 10),
       note: 'share_of_voice is share of the client\'s own posts, not growth.',
     };
-    out.top_posts = posts.slice(0, 10).map(p => ({
+    out.top_posts = postRows.slice(0, 10).map(p => ({
       id: p.post_id,
       creator: p.name,
       campaign: p.campaign,
@@ -469,10 +643,10 @@ function buildSectionNumbers(reportId) {
       reach_display: formatCount(p.reach),
       emv_display: formatMoney(p.emv_php),
     }));
-    out.competitor_watch = ploom.length
+    out.competitor_watch = ploomRows.length
       ? {
-          total_mentions: ploom.length,
-          top: ploom.slice(0, 10).map(r => ({
+          total_mentions: ploomRows.length,
+          top: ploomRows.slice(0, 10).map(r => ({
             author: r.profile,
             platform: r.platform,
             date: r.date,
@@ -481,7 +655,7 @@ function buildSectionNumbers(reportId) {
           })),
         }
       : null;
-    out.data_quality = quality.map(q => ({
+    out.data_quality = qualityRows.map(q => ({
       type: q.type,
       severity: q.severity,
       subject: q.name,
@@ -491,7 +665,8 @@ function buildSectionNumbers(reportId) {
   }
 
   if (Array.isArray(mentions) && mentions.length) {
-    const tags = (readJSON(`reports/${reportId}/ai_tags.json`) || {}).tags || [];
+    const tagFile = await readJSON(`reports/${reportId}/ai_tags.json`);
+    const tags = (tagFile || {}).tags || [];
     // Client-brand sections describe ZYN only — the page's KPI strip does the same.
     const zynMentions = mentions.filter(m => m.brand === 'ZYN');
     const zynIds = new Set(zynMentions.map(m => m.mention_id));
@@ -513,7 +688,7 @@ function buildSectionNumbers(reportId) {
       toLongTags(tags.filter(t => mentions.find(m => m.mention_id === t.mention_id && m.brand === 'ZYN'))),
       toLongTags(tags.filter(t => mentions.find(m => m.mention_id === t.mention_id && m.brand === 'Ploom')))
     );
-    out.narrative_map = readJSON(`reports/${reportId}/narratives.json`) || listening.topics;
+    out.narrative_map = await readJSON(`reports/${reportId}/narratives.json`) || listening.topics;
   }
 
   return out;
@@ -523,7 +698,7 @@ function buildSectionNumbers(reportId) {
 
 app.post('/api/reports/:id/ai/tags', async (req, res) => {
   try {
-    const report = guardAI(req, res);
+    const report = await guardAI(req, res);
     if (!report) return;
 
     setupSSE(res);
@@ -534,13 +709,13 @@ app.post('/api/reports/:id/ai/tags', async (req, res) => {
       return res.end();
     }
 
-    const mentions = readJSON(`reports/${req.params.id}/mentions.json`) || [];
+    const mentions = await readJSON(`reports/${req.params.id}/mentions.json`) || [];
     if (!mentions.length) {
       sendSSE(res, { type: 'error', message: 'No listening mentions found. Import a Meltwater export first.' });
       return res.end();
     }
 
-    const client = loadClientConfig(report);
+    const client = await loadClientConfig(report);
     const rows = mentions.map(m => ({
       id: m.mention_id,
       brand: m.brand,
@@ -569,8 +744,8 @@ app.post('/api/reports/:id/ai/tags', async (req, res) => {
       generated_at: result.generated_at,
       tags,
     };
-    writeJSON(`reports/${req.params.id}/ai_tags.json`, payload);
-    appendAudit?.(req.params.id, { action: 'ai_tag', target: 'ai_tags.json', details: `${tags.length} mentions tagged (${result.provider}/${result.model})` });
+    await writeJSON(`reports/${req.params.id}/ai_tags.json`, payload);
+    await appendAudit?.(req.params.id, { action: 'ai_tag', target: 'ai_tags.json', details: `${tags.length} mentions tagged (${result.provider}/${result.model})` });
 
     sendSSE(res, { type: 'complete', result: { tagged: tags.length, provider: result.provider, model: result.model } });
     res.end();
@@ -589,7 +764,7 @@ app.post('/api/reports/:id/ai/tags', async (req, res) => {
 
 app.post('/api/reports/:id/ai/summaries', async (req, res) => {
   try {
-    const report = guardAI(req, res);
+    const report = await guardAI(req, res);
     if (!report) return;
 
     setupSSE(res);
@@ -600,8 +775,8 @@ app.post('/api/reports/:id/ai/summaries', async (req, res) => {
       return res.end();
     }
 
-    const client = loadClientConfig(report);
-    const numbers = buildSectionNumbers(req.params.id);
+    const client = await loadClientConfig(report);
+    const numbers = await buildSectionNumbers(req.params.id);
     const keys = Object.keys(numbers);
     const total = keys.length;
     const sections = {};
@@ -627,8 +802,8 @@ app.post('/api/reports/:id/ai/summaries', async (req, res) => {
       sendSSE(res, { type: 'progress', done, total });
     }
 
-    writeJSON(`reports/${req.params.id}/ai_summaries.json`, { sections });
-    appendAudit?.(req.params.id, { action: 'ai_summary', target: 'ai_summaries.json', details: `${Object.keys(sections).length} sections (${provider.name}/${provider.model})` });
+    await writeJSON(`reports/${req.params.id}/ai_summaries.json`, { sections });
+    await appendAudit?.(req.params.id, { action: 'ai_summary', target: 'ai_summaries.json', details: `${Object.keys(sections).length} sections (${provider.name}/${provider.model})` });
 
     sendSSE(res, { type: 'complete', result: { sections: Object.keys(sections) } });
     res.end();
@@ -647,7 +822,7 @@ app.post('/api/reports/:id/ai/summaries', async (req, res) => {
 
 app.post('/api/reports/:id/ai/narratives', async (req, res) => {
   try {
-    const report = guardAI(req, res);
+    const report = await guardAI(req, res);
     if (!report) return;
 
     setupSSE(res);
@@ -658,14 +833,15 @@ app.post('/api/reports/:id/ai/narratives', async (req, res) => {
       return res.end();
     }
 
-    const mentions = readJSON(`reports/${req.params.id}/mentions.json`) || [];
-    const tags = (readJSON(`reports/${req.params.id}/ai_tags.json`) || {}).tags || [];
+    const mentions = await readJSON(`reports/${req.params.id}/mentions.json`) || [];
+    const tagFile = await readJSON(`reports/${req.params.id}/ai_tags.json`);
+    const tags = (tagFile || {}).tags || [];
     if (!mentions.length || !tags.length) {
       sendSSE(res, { type: 'error', message: 'Run AI tagging first — narratives need tagged mentions.' });
       return res.end();
     }
 
-    const client = loadClientConfig(report);
+    const client = await loadClientConfig(report);
     const mentionMap = Object.fromEntries(mentions.map(m => [m.mention_id, m]));
     const grouped = {};
     for (const t of tags) {
@@ -677,8 +853,8 @@ app.post('/api/reports/:id/ai/narratives', async (req, res) => {
 
     sendSSE(res, { type: 'progress', done: 0, total: 1 });
     const result = await aiProvider.generateNarratives(provider, client, grouped);
-    writeJSON(`reports/${req.params.id}/narratives.json`, result);
-    appendAudit?.(req.params.id, { action: 'ai_narrative', target: 'narratives.json', details: `${result.positive?.length || 0} positive, ${result.risk?.length || 0} risk` });
+    await writeJSON(`reports/${req.params.id}/narratives.json`, result);
+    await appendAudit?.(req.params.id, { action: 'ai_narrative', target: 'narratives.json', details: `${result.positive?.length || 0} positive, ${result.risk?.length || 0} risk` });
     sendSSE(res, { type: 'complete', result });
     res.end();
   } catch (err) {
@@ -692,13 +868,13 @@ app.post('/api/reports/:id/ai/narratives', async (req, res) => {
   }
 });
 
-app.patch('/api/reports/:id/ai/summaries/:section', (req, res) => {
+app.patch('/api/reports/:id/ai/summaries/:section', async (req, res) => {
   try {
     const { id, section } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
-    const summaries = readJSON(`reports/${id}/ai_summaries.json`);
+    const summaries = await readJSON(`reports/${id}/ai_summaries.json`);
     if (!summaries) return res.status(404).json({ error: 'No AI summaries found. Generate them first.' });
 
     const sections = summaries.sections || {};
@@ -712,9 +888,9 @@ app.patch('/api/reports/:id/ai/summaries/:section', (req, res) => {
     if (approved_by !== undefined) entry.approved_by = approved_by;
     if (approved_by) entry.approved_at = new Date().toISOString();
 
-    writeJSON(`reports/${id}/ai_summaries.json`, summaries);
+    await writeJSON(`reports/${id}/ai_summaries.json`, summaries);
 
-    appendAudit?.(id, {
+    await appendAudit?.(id, {
       action: approved_by ? 'summary_approved' : 'edit_summary',
       target: `ai_summaries.${section}`,
       details: { section, approved_by: approved_by || null },
@@ -731,10 +907,10 @@ app.patch('/api/reports/:id/ai/summaries/:section', (req, res) => {
 //  ROUTES — Metrics
 // ═══════════════════════════════════════════════════════════════════════════
 
-app.get('/api/reports/:id/metrics', (req, res) => {
+app.get('/api/reports/:id/metrics', async (req, res) => {
   try {
     const { id } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (!computeMetrics) {
@@ -745,7 +921,7 @@ app.get('/api/reports/:id/metrics', (req, res) => {
     const reportData = {};
     const dataFiles = ['kpis', 'lanus', 'top_posts', 'campaign_share', 'format_mix', 'ploom_mentions', 'campaign_posts'];
     for (const file of dataFiles) {
-      const data = readJSON(`reports/${id}/${file}.json`);
+      const data = await readJSON(`reports/${id}/${file}.json`);
       if (data) reportData[file] = data;
     }
 
@@ -757,17 +933,17 @@ app.get('/api/reports/:id/metrics', (req, res) => {
   }
 });
 
-app.get('/api/reports/:id/metrics/:section', (req, res) => {
+app.get('/api/reports/:id/metrics/:section', async (req, res) => {
   try {
     const { id, section } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (!computeSectionMetrics) {
       return res.status(501).json({ error: 'Metrics module not yet available' });
     }
 
-    const data = readJSON(`reports/${id}/${section}.json`);
+    const data = await readJSON(`reports/${id}/${section}.json`);
     if (!data) return res.status(404).json({ error: `No data for section "${section}"` });
 
     const metrics = computeSectionMetrics(section, data, report);
@@ -782,14 +958,14 @@ app.get('/api/reports/:id/metrics/:section', (req, res) => {
 //  ROUTES — Quality & Audit
 // ═══════════════════════════════════════════════════════════════════════════
 
-app.get('/api/reports/:id/quality', (req, res) => {
+app.get('/api/reports/:id/quality', async (req, res) => {
   try {
     const { id } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     // Stored flags are authoritative — checks run at import time.
-    const stored = readJSON(`reports/${id}/data_quality.json`);
+    const stored = await readJSON(`reports/${id}/data_quality.json`);
     if (Array.isArray(stored)) return res.json(stored);
 
     if (!getQualityReport) return res.json([]);
@@ -802,19 +978,19 @@ app.get('/api/reports/:id/quality', (req, res) => {
   }
 });
 
-app.get('/api/reports/:id/audit', (req, res) => {
+app.get('/api/reports/:id/audit', async (req, res) => {
   try {
     const { id } = req.params;
-    const report = getReport(id);
+    const report = await getReport(id, req);
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     if (!readAudit) {
       // Fallback: return stored audit log if any
-      const log = readJSON(`reports/${id}/audit_log.json`);
+      const log = await readJSON(`reports/${id}/audit_log.json`);
       return res.json(log || []);
     }
 
-    const audit = readAudit(id);
+    const audit = await readAudit(id);
     res.json(audit);
   } catch (err) {
     console.error(`GET /api/reports/${req.params.id}/audit error:`, err);
@@ -825,6 +1001,10 @@ app.get('/api/reports/:id/audit', (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 //  Start server
 // ═══════════════════════════════════════════════════════════════════════════
+
+await initStore();
+await initUserStore();
+validateSessionSecret();
 
 const server = app.listen(PORT, () => {
   const aiStatus = getAIStatus();

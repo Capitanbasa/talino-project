@@ -62,13 +62,31 @@ async function request(path, options = {}) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(body.error || body.message || `API error ${res.status}`);
   }
-  
+  if (res.status === 204) return null;
   return res.json();
 }
 
 // ── Clients ──────────────────────────────────────────────────────────────
 export const getClients = () => request('/clients');
 export const getClient = (slug) => request(`/clients/${slug}`);
+
+// ── Admin user management ────────────────────────────────────────────────
+export const getUsers = () => request('/admin/users');
+export const createUser = (data) => request('/admin/users', {
+  method: 'POST',
+  body: JSON.stringify(data),
+});
+export const updateUser = (username, data) => request(`/admin/users/${encodeURIComponent(username)}`, {
+  method: 'PATCH',
+  body: JSON.stringify(data),
+});
+export const changeUserPassword = (username, password) => request(`/admin/users/${encodeURIComponent(username)}/password`, {
+  method: 'PUT',
+  body: JSON.stringify({ password }),
+});
+export const deleteUser = (username) => request(`/admin/users/${encodeURIComponent(username)}`, {
+  method: 'DELETE',
+});
 
 // ── Reports ──────────────────────────────────────────────────────────────
 export const getReports = (client) => request(`/reports${client ? `?client=${client}` : ''}`);

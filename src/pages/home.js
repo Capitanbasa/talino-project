@@ -7,6 +7,7 @@ import { icon } from '../lib/icons.js';
 import { statusBadge, card, button, emptyState } from '../components/ui.js';
 import { formatDateRange } from '../lib/format.js';
 import { assetUrl } from '../lib/asset.js';
+import { isAdmin } from '../lib/auth.js';
 
 // Colour rails cycled across report rows so the list reads as a set, not a wall of grey.
 const ACCENTS = [
@@ -29,9 +30,9 @@ export async function renderHome(main) {
             <h1 class="mt-3 text-3xl font-bold font-display text-ink">Reports</h1>
             <p class="text-sm text-ink-muted mt-1">Every campaign and listening report, in one place.</p>
           </div>
-          <a href="#/workspace/import" class="no-print">
+          ${isAdmin() ? `<a href="#/workspace/import" class="no-print">
             ${button('New report', { icon: icon.upload, variant: 'primary' })}
-          </a>
+          </a>` : ''}
         </div>
         <div id="home-stats" class="mt-6 flex flex-wrap gap-2"></div>
       </section>
@@ -65,7 +66,7 @@ export async function renderHome(main) {
 
     if (reports.length === 0) {
       list.innerHTML = card(emptyState('No reports yet', {
-        action: `<a href="#/workspace/import">${button('Import data', { icon: icon.upload })}</a>`,
+        action: isAdmin() ? `<a href="#/workspace/import">${button('Import data', { icon: icon.upload })}</a>` : '',
       }), { class: 'p-4' });
       return;
     }

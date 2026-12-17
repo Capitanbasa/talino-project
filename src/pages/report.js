@@ -5,6 +5,7 @@ import { formatCurrency, formatNumber, formatWhole, formatPct, formatDate, forma
 import { hBars, vBars, stackedBars, lines, chartBlock, bindChartTableToggles, PALETTE } from '../lib/charts.js';
 import { computeEngagementRate, computeLANUEfficiency, computeSentimentSplit, computeEmotionMix, computeTopicRanking, toLongTags } from '../lib/metrics.js';
 import { assetUrl } from '../lib/asset.js';
+import { isAdmin } from '../lib/auth.js';
 
 // Theme-aware chart colors
 const POS = 'var(--color-positive)';
@@ -70,7 +71,7 @@ export async function renderReport(main, reportId) {
         <nav class="flex flex-wrap items-center gap-2 mt-5 text-sm no-print" aria-label="Report sections">
           ${hasCampaign ? '<a href="#/report/' + reportId + '#parta" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-brand-primary/10 text-brand-primary ring-1 ring-brand-primary/25 hover:bg-brand-primary/20 transition-colors">Part A: Campaign</a>' : ''}
           ${hasListening ? '<a href="#/report/' + reportId + '#partb" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-accent-violet/10 text-accent-violet ring-1 ring-accent-violet/25 hover:bg-accent-violet/20 transition-colors">Part B: Listening</a>' : ''}
-          <a href="#/workspace/report/${reportId}" class="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-ink-muted hover:text-ink hover:bg-surface-alt transition-colors no-print">${icon.settings} Workspace</a>
+          ${isAdmin() ? `<a href="#/workspace/report/${reportId}" class="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-ink-muted hover:text-ink hover:bg-surface-alt transition-colors no-print">${icon.settings} Workspace</a>` : ''}
         </nav>
       </div>
     </header>

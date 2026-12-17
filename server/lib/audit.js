@@ -32,7 +32,7 @@ const VALID_ACTIONS = new Set([
  * @param {Object} [details] — arbitrary extra context
  * @returns {Object} the log entry that was appended
  */
-export function logAction(reportId, action, target, details = {}) {
+export async function logAction(reportId, action, target, details = {}) {
   if (!reportId) {
     throw new Error('audit.logAction: reportId is required');
   }
@@ -44,7 +44,7 @@ export function logAction(reportId, action, target, details = {}) {
   }
 
   const logPath = `reports/${reportId}/audit_log.json`;
-  const log = readJSON(logPath) || [];
+  const log = await readJSON(logPath) || [];
 
   const entry = {
     id:        `audit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -55,7 +55,7 @@ export function logAction(reportId, action, target, details = {}) {
   };
 
   log.push(entry);
-  writeJSON(logPath, log);
+  await writeJSON(logPath, log);
 
   return entry;
 }
@@ -66,11 +66,11 @@ export function logAction(reportId, action, target, details = {}) {
  * @param {string} reportId
  * @returns {Array} log entries, newest last (append order)
  */
-export function readAuditLog(reportId) {
+export async function readAuditLog(reportId) {
   if (!reportId) {
     throw new Error('audit.readAuditLog: reportId is required');
   }
-  return readJSON(`reports/${reportId}/audit_log.json`) || [];
+  return await readJSON(`reports/${reportId}/audit_log.json`) || [];
 }
 
 /**
@@ -80,8 +80,8 @@ export function readAuditLog(reportId) {
  * @param {string} action
  * @returns {Object|null}
  */
-export function lastAction(reportId, action) {
-  const log = readAuditLog(reportId);
+export async function lastAction(reportId, action) {
+  const log = await readAuditLog(reportId);
   for (let i = log.length - 1; i >= 0; i--) {
     if (log[i].action === action) return log[i];
   }
@@ -89,11 +89,11 @@ export function lastAction(reportId, action) {
 }
 
 /** Append in the { action, target, details } shape used by the API layer. */
-export function appendAudit(reportId, entry = {}) {
+export async function appendAudit(reportId, entry = {}) {
   return logAction(reportId, entry.action, entry.target ?? null, entry.details ?? {});
 }
 
 /** Read in the shape used by the API layer. */
-export function readAudit(reportId) {
+export async function readAudit(reportId) {
   return readAuditLog(reportId);
 }
