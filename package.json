@@ -1,5 +1,6 @@
 {
   "name": "talino-dashboard",
+  "homepage": "http://capitanbasa.github.io/talino-project/",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -20,10 +21,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@google-cloud/bigquery": "^8.1.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "@google-cloud/bigquery": "^8.1.1",
+    "gh-pages": "^6.3.0",
     "multer": "^1.4.5-lts.1",
     "papaparse": "^5.5.2"
   },
