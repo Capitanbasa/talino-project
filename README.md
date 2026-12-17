@@ -270,6 +270,11 @@ secret.
 1. In the repo, open **Settings → Pages → Build and deployment** and set
    **Source** to **GitHub Actions**. A branch source serves the raw source
    files, whose absolute `/src/...` references cannot run from `/talino/`.
+   The workflow can enable Pages automatically when `PAGES_ENABLEMENT_TOKEN`
+   is configured as a repository Actions secret. Use a token with Pages write
+   access (or a GitHub App token with `administration:write` and `pages:write`);
+   GitHub's default `GITHUB_TOKEN` cannot enable Pages. Alternatively, enable
+   Pages manually in Settings before running the workflow.
 2. Push to `main`. The workflow seeds the demo store, snapshots the API's read
    responses into `public/demo-data/`, builds with `base=/talino/` and
    `VITE_STATIC_DEMO=true`, then deploys `dist/`.

@@ -35,6 +35,9 @@ jobs:
           VITE_STATIC_DEMO: 'true'
 
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+          token: ${{ secrets.PAGES_ENABLEMENT_TOKEN || github.token }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
