@@ -5,7 +5,7 @@
 import { route, startRouter, navigate } from './lib/router.js';
 import { renderSidebar } from './components/sidebar.js';
 import { getClients } from './lib/api.js';
-import { isAdmin, isAuthenticated, isStaticDemo, refreshAuthentication } from './lib/auth.js';
+import { isAdmin, isAuthenticated, refreshAuthentication } from './lib/auth.js';
 
 // ── Apply brand colors as CSS variables ──────────────────────────────────
 async function applyBrandColors() {
@@ -46,7 +46,7 @@ route('/workspace', async (main) => {
 });
 
 route('/workspace/users', async (main) => {
-  if (!isAdmin() || isStaticDemo()) {
+  if (!isAdmin()) {
     navigate('/');
     return;
   }

@@ -1,6 +1,7 @@
 import { BigQuery } from '@google-cloud/bigquery';
 import { createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { ensureClientProfile } from './store.js';
 
 const scrypt = promisify(scryptCallback);
 const SESSION_COOKIE = 'talino_session';
@@ -77,6 +78,8 @@ export async function addUser({ username, password, role, clientSlug = null }) {
 
   const existing = await findUser(normalizedUsername);
   if (existing) throw new AccountManagementError(`User "${normalizedUsername}" already exists.`, 409);
+
+  if (role === 'client') await ensureClientProfile(clientSlug);
 
   const passwordSalt = randomBytes(16).toString('hex');
   const passwordHash = await hashPassword(password, passwordSalt);

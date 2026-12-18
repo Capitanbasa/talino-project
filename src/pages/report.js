@@ -25,6 +25,15 @@ function pctChange(current, previous) {
   return ((current - previous) / previous) * 100;
 }
 
+async function getOptionalReportData(reportId, file, fallback) {
+  try {
+    return await getReportData(reportId, file);
+  } catch (error) {
+    if (error.status === 404) return fallback;
+    throw error;
+  }
+}
+
 // ── Main render ──────────────────────────────────────────────────────────
 export async function renderReport(main, reportId) {
   main.innerHTML = `<div class="flex items-center justify-center min-h-[60vh]"><p class="animate-pulse text-ink-faint">Loading report…</p></div>`;
@@ -35,17 +44,17 @@ export async function renderReport(main, reportId) {
 
   // Load all data files in parallel
   const [kpis, posts, lanus, campaignShare, formatMix, ploomMentions, mentions, aiTags, aiSummaries, narratives, quality] = await Promise.all([
-    getReportData(reportId, 'kpis').catch(() => []),
-    getReportData(reportId, 'campaign_posts').catch(() => []),
-    getReportData(reportId, 'lanus').catch(() => []),
-    getReportData(reportId, 'campaign_share').catch(() => []),
-    getReportData(reportId, 'format_mix').catch(() => []),
-    getReportData(reportId, 'ploom_mentions').catch(() => []),
-    getReportData(reportId, 'mentions').catch(() => []),
-    getReportData(reportId, 'ai_tags').catch(() => null),
-    getReportData(reportId, 'ai_summaries').catch(() => null),
-    getReportData(reportId, 'narratives').catch(() => null),
-    getReportData(reportId, 'data_quality').catch(() => []),
+    getOptionalReportData(reportId, 'kpis', []),
+    getOptionalReportData(reportId, 'campaign_posts', []),
+    getOptionalReportData(reportId, 'lanus', []),
+    getOptionalReportData(reportId, 'campaign_share', []),
+    getOptionalReportData(reportId, 'format_mix', []),
+    getOptionalReportData(reportId, 'ploom_mentions', []),
+    getOptionalReportData(reportId, 'mentions', []),
+    getOptionalReportData(reportId, 'ai_tags', null),
+    getOptionalReportData(reportId, 'ai_summaries', null),
+    getOptionalReportData(reportId, 'narratives', null),
+    getOptionalReportData(reportId, 'data_quality', []),
   ]);
 
   const hasCampaign = kpis.length > 0 || posts.length > 0;

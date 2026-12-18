@@ -169,12 +169,12 @@ export async function renderReview(main, reportId) {
       btn.disabled = true;
       btn.textContent = 'Saving…';
       try {
-        await updateSummary(reportId, key, { final: text, approved_by: 'Bryan' });
+        const approved = await updateSummary(reportId, key, { final: text });
         const section = btn.closest('[data-section]');
         const statusEl = section.querySelector('.text-xs.text-warning, .text-xs.text-positive');
         if (statusEl) {
           statusEl.className = 'text-xs text-positive flex items-center gap-1';
-          statusEl.innerHTML = `${icon.checkCircle} Approved by Bryan · ${formatDate(new Date().toISOString().slice(0,10))}`;
+          statusEl.innerHTML = `${icon.checkCircle} Approved by ${escapeHTML(approved.approved_by)} · ${formatDate(approved.approved_at.slice(0, 10))}`;
         }
         btn.innerHTML = `${icon.checkCircle} Approved`;
         btn.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-surface-alt text-ink border border-border hover:bg-border/50';
@@ -184,4 +184,14 @@ export async function renderReview(main, reportId) {
       }
     });
   });
+}
+
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
 }

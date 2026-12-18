@@ -9,11 +9,12 @@ if (!process.env.BIGQUERY_PROJECT_ID) {
 }
 
 process.env.DATA_BACKEND = 'bigquery';
-const { initStore, removeLegacyReportDocuments, writeJSON } = await import('../server/lib/store.js');
+const { initStore, writeJSON, writeSampleAsset } = await import('../server/lib/store.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STORE_ROOT = path.join(ROOT, 'data', 'store');
 const INCLUDE_SOURCE = process.argv.includes('--include-source');
+const ASSETS_ONLY = process.argv.includes('--assets-only');
 
 function collectFiles(directory, prefix = '') {
   if (!fs.existsSync(directory)) return [];
@@ -31,29 +32,27 @@ function collectFiles(directory, prefix = '') {
   return files;
 }
 
+function assetRecord(file, group) {
+  const extension = path.extname(file.absolutePath).toLowerCase();
+  return {
+    group,
+    name: path.basename(file.absolutePath, extension),
+    format: extension.slice(1),
+    absolutePath: file.absolutePath,
+  };
+}
+
 async function main() {
   await initStore();
 
-  const files = [
-    ...collectFiles(STORE_ROOT).map(file => ({
-      ...file,
-      documentPath: file.relativePath,
-    })),
-    ...collectFiles(path.join(ROOT, 'data', 'seed'), 'seed').map(file => ({
-      ...file,
-      documentPath: `sample-assets/${file.relativePath}`,
-    })),
-    ...(INCLUDE_SOURCE
-      ? collectFiles(path.join(ROOT, 'data', 'source-pdf'), 'source-pdf').map(file => ({
-          ...file,
-          documentPath: `sample-assets/${file.relativePath}`,
-        }))
-      : []),
-  ];
+  const files = (ASSETS_ONLY ? [] : collectFiles(STORE_ROOT)).map(file => ({
+    ...file,
+    storeKey: file.relativePath,
+  }));
 
   files.sort((a, b) => {
-    const aIsReportMetadata = /^reports\/[^/]+\/report\.json$/.test(a.documentPath);
-    const bIsReportMetadata = /^reports\/[^/]+\/report\.json$/.test(b.documentPath);
+    const aIsReportMetadata = /^reports\/[^/]+\/report\.json$/.test(a.storeKey);
+    const bIsReportMetadata = /^reports\/[^/]+\/report\.json$/.test(b.storeKey);
     return Number(bIsReportMetadata) - Number(aIsReportMetadata);
   });
 
@@ -62,11 +61,22 @@ async function main() {
     const value = path.extname(file.absolutePath).toLowerCase() === '.json'
       ? JSON.parse(content)
       : content;
-    await writeJSON(file.documentPath, value);
+    await writeJSON(file.storeKey, value);
   }
 
-  await removeLegacyReportDocuments();
-  console.log(`Migrated ${files.length} files into BigQuery report and document tables${INCLUDE_SOURCE ? ' (including source CSVs)' : ''}.`);
+  const assets = [
+    ...collectFiles(path.join(ROOT, 'data', 'seed')).map(file => assetRecord(file, 'seed')),
+    ...(INCLUDE_SOURCE
+      ? collectFiles(path.join(ROOT, 'data', 'source-pdf')).map(file => assetRecord(file, 'source_report'))
+      : []),
+  ];
+  for (const asset of assets) {
+    const content = fs.readFileSync(asset.absolutePath, 'utf8');
+    const value = asset.format === 'json' ? JSON.parse(content) : content;
+    await writeSampleAsset(asset.group, asset.name, asset.format, value);
+  }
+
+  console.log(`Migrated ${files.length} client/report files and ${assets.length} sample assets into BigQuery${INCLUDE_SOURCE ? ' (including source CSVs)' : ''}${ASSETS_ONLY ? ' (assets only)' : ''}.`);
 }
 
 main().catch(error => {

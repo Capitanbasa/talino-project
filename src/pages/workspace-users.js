@@ -45,8 +45,9 @@ export async function renderUserManagement(main) {
                   <option value="admin">Admin</option>
                 </select>
               </label>
-              <label data-client-field class="block text-sm font-medium text-ink">Client
-                <select name="client_slug" class="${FIELD_CLASS}" required></select>
+              <label data-client-field class="block text-sm font-medium text-ink">Client slug
+                <input name="client_slug" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="63" pattern="[a-z0-9][a-z0-9_-]{0,62}" placeholder="e.g. zyn" class="${FIELD_CLASS}" required />
+                <span class="mt-1 block text-xs text-ink-muted">A missing client profile is created in BigQuery using this slug as its initial name.</span>
               </label>
               <label class="block text-sm font-medium text-ink">Password
                 <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required class="${FIELD_CLASS}" />
@@ -77,7 +78,7 @@ export async function renderUserManagement(main) {
   const createForm = main.querySelector('#create-user-form');
   const createRole = createForm.elements.role;
   const createClientField = createForm.querySelector('[data-client-field]');
-  const createClientSelect = createForm.elements.client_slug;
+  const createClientSlug = createForm.elements.client_slug;
   const currentUser = getCurrentUser();
   let clients = [];
 
@@ -96,7 +97,7 @@ export async function renderUserManagement(main) {
   const syncCreateRole = () => {
     const isClient = createRole.value === 'client';
     createClientField.classList.toggle('hidden', !isClient);
-    createClientSelect.required = isClient;
+    createClientSlug.required = isClient;
   };
 
   function renderRows(users) {
@@ -171,7 +172,6 @@ export async function renderUserManagement(main) {
     clearMessage();
     const [users, clientRows] = await Promise.all([getUsers(), getClients()]);
     clients = clientRows;
-    fillClientOptions(createClientSelect);
     renderRows(users);
   }
 
@@ -350,7 +350,7 @@ export async function renderUserManagement(main) {
       await createUser({
         username: createForm.elements.username.value,
         role,
-        client_slug: role === 'client' ? createClientSelect.value : null,
+        client_slug: role === 'client' ? createClientSlug.value : null,
         password,
       });
       createForm.reset();

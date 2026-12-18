@@ -1,16 +1,11 @@
-const STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === 'true';
-let currentUser = STATIC_DEMO ? { username: 'public-demo', role: 'admin', client_slug: null } : null;
+let currentUser = null;
 
 export function isAuthenticated() {
-  return STATIC_DEMO || currentUser !== null;
-}
-
-export function isStaticDemo() {
-  return STATIC_DEMO;
+  return currentUser !== null;
 }
 
 export function isAdmin() {
-  return STATIC_DEMO || currentUser?.role === 'admin';
+  return currentUser?.role === 'admin';
 }
 
 export function getCurrentUser() {
@@ -18,8 +13,6 @@ export function getCurrentUser() {
 }
 
 export async function refreshAuthentication() {
-  if (STATIC_DEMO) return currentUser;
-
   const response = await fetch('/api/auth/me', { credentials: 'same-origin' });
   if (response.status === 401) {
     currentUser = null;
@@ -46,7 +39,6 @@ export async function login(username, password) {
 }
 
 export async function logout() {
-  if (STATIC_DEMO) return;
   const response = await fetch('/api/auth/logout', {
     method: 'POST',
     credentials: 'same-origin',

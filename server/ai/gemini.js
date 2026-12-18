@@ -17,7 +17,7 @@ const MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 1000;
 
 export class GeminiProvider {
-  constructor(apiKey, model = 'gemini-2.0-flash') {
+  constructor(apiKey, model = process.env.AI_MODEL || 'gemini-3.5-flash-lite') {
     this.apiKey = apiKey;
     this.model = model;
     this.name = 'gemini';
@@ -122,16 +122,19 @@ export class GeminiProvider {
 
         // Retry on rate-limit or server errors
         if (res.status === 429 || res.status >= 500) {
+          const errBody = await res.text();
+          lastError = new Error(formatHttpError(res.status, errBody));
+          if (attempt === MAX_RETRIES) break;
+
           const backoff = BASE_BACKOFF_MS * Math.pow(2, attempt);
-          console.warn(`[gemini] ${res.status} — retrying in ${backoff}ms (attempt ${attempt + 1}/${MAX_RETRIES})`);
+          console.warn(`[gemini] ${res.status} — retrying in ${backoff}ms (retry ${attempt + 1}/${MAX_RETRIES})`);
           await sleep(backoff);
-          lastError = new Error(`HTTP ${res.status}: ${res.statusText}`);
           continue;
         }
 
         if (!res.ok) {
           const errBody = await res.text();
-          throw new Error(`[gemini] HTTP ${res.status}: ${errBody}`);
+          throw new Error(formatHttpError(res.status, errBody));
         }
 
         const data = await res.json();
@@ -163,4 +166,15 @@ export class GeminiProvider {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatHttpError(status, body) {
+  let detail = body.trim();
+  try {
+    detail = JSON.parse(body)?.error?.message || detail;
+  } catch {
+    // Keep the response text when Gemini does not return JSON.
+  }
+  detail = detail.slice(0, 500);
+  return `[gemini] HTTP ${status}${detail ? `: ${detail}` : ''}`;
 }

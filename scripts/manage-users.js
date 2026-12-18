@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import 'dotenv/config';
 import { addUser, initUserStore, resetUserPassword, setUserActive } from '../server/lib/auth.js';
-import { initStore, readJSON } from '../server/lib/store.js';
+import { initStore } from '../server/lib/store.js';
 
 function parseOptions(args) {
   const options = {};
@@ -77,9 +77,6 @@ async function main() {
     const role = options.role;
     if (role === 'client') {
       if (!options.client) throw new Error('--client is required for a client user.');
-      if (!await readJSON(`clients/${options.client}.json`)) {
-        throw new Error(`Client "${options.client}" does not exist in the configured data store.`);
-      }
     } else if (role !== 'admin') {
       throw new Error('--role must be "admin" or "client".');
     }

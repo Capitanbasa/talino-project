@@ -1,6 +1,5 @@
 {
   "name": "talino-dashboard",
-  "homepage": "http://capitanbasa.github.io/talino-project/",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,16 +9,15 @@
     "demo": "concurrently -k -n server,client -c cyan,magenta \"npm run dev:server\" \"npm run dev:client\"",
     "demo:reset": "node scripts/reset.js",
     "migrate:bigquery": "node scripts/migrate-bigquery.js",
+    "migrate:bigquery:schema": "node scripts/migrate-bigquery-schema.js",
     "users:add": "node scripts/manage-users.js add",
     "users:disable": "node scripts/manage-users.js disable",
     "users:enable": "node scripts/manage-users.js enable",
     "users:reset-password": "node scripts/manage-users.js reset-password",
     "test": "node --test",
     "seed:listening": "node scripts/make-sample-listening.js",
-    "snapshot:static": "node scripts/snapshot-api.js",
     "build": "vite build",
-    "preview": "vite preview",
-    "deploy": "gh-pages -d dist"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@google-cloud/bigquery": "^8.1.1",

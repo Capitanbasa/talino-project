@@ -6,7 +6,7 @@
 import { icon } from '../lib/icons.js';
 import { currentPath } from '../lib/router.js';
 import { assetUrl } from '../lib/asset.js';
-import { isAdmin, isStaticDemo, logout } from '../lib/auth.js';
+import { isAdmin, logout } from '../lib/auth.js';
 
 function getTheme() {
   return localStorage.getItem('theme') || 'system';
@@ -63,7 +63,7 @@ export function renderSidebar() {
     },
   ];
   const visibleNavItems = isInternal
-    ? navItems.filter(item => item.href !== '#/workspace/users' || !isStaticDemo())
+    ? navItems
     : navItems.filter(item => item.href === '#/');
 
   sidebar.innerHTML = `
@@ -84,9 +84,9 @@ export function renderSidebar() {
         <button id="theme-toggle-mobile" class="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-white/10 transition-colors" aria-label="Toggle theme">
           ${theme === 'dark' ? icon.moon : theme === 'light' ? icon.sun : icon.monitor}
         </button>
-        ${!isStaticDemo() ? `<button id="logout-mobile" class="p-2 rounded-lg text-ink-muted hover:text-negative hover:bg-white/10 transition-colors" aria-label="Sign out" title="Sign out">
+        <button id="logout-mobile" class="p-2 rounded-lg text-ink-muted hover:text-negative hover:bg-white/10 transition-colors" aria-label="Sign out" title="Sign out">
           ${icon.externalLink}
-        </button>` : ''}
+        </button>
       </div>
     </div>
     <div class="lg:hidden h-14"></div>
@@ -134,10 +134,10 @@ export function renderSidebar() {
           <span class="ml-auto text-ink-faint group-hover:text-brand-primary transition-colors [&_svg]:w-3.5 [&_svg]:h-3.5">${icon.chevronRight}</span>
         </a>` : ''}
 
-        ${!isStaticDemo() ? `<button id="logout-desktop" class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-medium text-ink-muted transition hover:bg-negative/10 hover:text-negative">
+        <button id="logout-desktop" class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-medium text-ink-muted transition hover:bg-negative/10 hover:text-negative">
           <span class="grid h-8 w-8 place-items-center rounded-lg bg-white/5 ring-1 ring-white/10 [&_svg]:h-4 [&_svg]:w-4">${icon.externalLink}</span>
           Sign out
-        </button>` : ''}
+        </button>
 
         <div class="flex items-center gap-1 bg-white/5 rounded-xl p-1 ring-1 ring-inset ring-white/10" role="radiogroup" aria-label="Theme">
           ${[

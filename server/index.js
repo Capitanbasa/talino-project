@@ -62,7 +62,6 @@ try {
 // ── App setup ───────────────────────────────────────────────────────────────
 const app = express();
 const PORT = process.env.PORT || 3001;
-const STATIC_SNAPSHOT_MODE = process.env.STATIC_SNAPSHOT_MODE === 'true';
 
 app.use(cors());
 app.use(express.json());
@@ -126,17 +125,6 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-function authenticateStaticSnapshot(req, res, next) {
-  if (req.method !== 'GET') {
-    return res.status(405).json({ error: 'Static snapshot mode is read-only.' });
-  }
-  if (req.path.startsWith('/admin/')) {
-    return res.status(404).json({ error: 'Not found' });
-  }
-  req.user = { username: 'static-snapshot', role: 'admin', client_slug: null };
-  next();
-}
-
 async function requireClientProfile(clientSlug) {
   if (typeof clientSlug !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(clientSlug)) {
     throw new AccountManagementError('Choose a valid client.');
@@ -188,36 +176,34 @@ function sendSSE(res, event) {
   res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
-if (!STATIC_SNAPSHOT_MODE) {
-  app.post('/api/auth/login', async (req, res) => {
-    const rateLimitKey = req.ip || req.socket.remoteAddress || 'unknown';
-    if (!checkLoginRateLimit(rateLimitKey)) {
-      return res.status(429).json({ error: 'Too many sign-in attempts. Try again later.' });
-    }
+app.post('/api/auth/login', async (req, res) => {
+  const rateLimitKey = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkLoginRateLimit(rateLimitKey)) {
+    return res.status(429).json({ error: 'Too many sign-in attempts. Try again later.' });
+  }
 
-    try {
-      const user = await authenticateCredentials(req.body?.username, req.body?.password);
-      if (!user) return res.status(401).json({ error: 'Invalid username or password.' });
+  try {
+    const user = await authenticateCredentials(req.body?.username, req.body?.password);
+    if (!user) return res.status(401).json({ error: 'Invalid username or password.' });
 
-      clearLoginRateLimit(rateLimitKey);
-      setSessionCookie(res, req, user);
-      const { sessionVersion, ...safeUser } = user;
-      res.json({ user: safeUser });
-    } catch (err) {
-      console.error('POST /api/auth/login error:', err);
-      res.status(500).json({ error: 'Unable to sign in right now.' });
-    }
-  });
+    clearLoginRateLimit(rateLimitKey);
+    setSessionCookie(res, req, user);
+    const { sessionVersion, ...safeUser } = user;
+    res.json({ user: safeUser });
+  } catch (err) {
+    console.error('POST /api/auth/login error:', err);
+    res.status(500).json({ error: 'Unable to sign in right now.' });
+  }
+});
 
-  app.post('/api/auth/logout', (req, res) => {
-    clearSessionCookie(res, req);
-    res.status(204).end();
-  });
-}
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(res, req);
+  res.status(204).end();
+});
 
 app.use(
   '/api',
-  STATIC_SNAPSHOT_MODE ? authenticateStaticSnapshot : requireAuthentication,
+  requireAuthentication,
   authorizeClientScope
 );
 
@@ -225,78 +211,75 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ user: req.user });
 });
 
-if (!STATIC_SNAPSHOT_MODE) {
-  app.get('/api/admin/users', requireAdmin, async (req, res) => {
-    try {
-      res.json(await listUsers());
-    } catch (error) {
-      respondUserManagementError(res, 'GET /api/admin/users', error);
+app.get('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    res.json(await listUsers());
+  } catch (error) {
+    respondUserManagementError(res, 'GET /api/admin/users', error);
+  }
+});
+
+app.post('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const user = await addUser({
+      username: body.username,
+      password: body.password,
+      role: body.role,
+      clientSlug: body.role === 'client' ? body.client_slug : null,
+    });
+    res.status(201).json({ user });
+  } catch (error) {
+    respondUserManagementError(res, 'POST /api/admin/users', error);
+  }
+});
+
+app.patch('/api/admin/users/:username', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const currentUsername = req.params.username.trim().toLowerCase();
+    const current = (await listUsers()).find(user => user.username === currentUsername);
+    if (!current) throw new AccountManagementError(`User "${currentUsername}" does not exist.`, 404);
+    if (currentUsername === req.user.username) {
+      throw new AccountManagementError('Edit your own password separately; another admin must change your account details.', 409);
     }
-  });
 
-  app.post('/api/admin/users', requireAdmin, async (req, res) => {
-    try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      if (body.role === 'client') await requireClientProfile(body.client_slug);
-      const user = await addUser({
-        username: body.username,
-        password: body.password,
-        role: body.role,
-        clientSlug: body.role === 'client' ? body.client_slug : null,
-      });
-      res.status(201).json({ user });
-    } catch (error) {
-      respondUserManagementError(res, 'POST /api/admin/users', error);
-    }
-  });
+    const role = body.role ?? current.role;
+    const clientSlug = role === 'client'
+      ? body.client_slug ?? current.client_slug
+      : null;
+    if (role === 'client') await requireClientProfile(clientSlug);
 
-  app.patch('/api/admin/users/:username', requireAdmin, async (req, res) => {
-    try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const currentUsername = req.params.username.trim().toLowerCase();
-      const current = (await listUsers()).find(user => user.username === currentUsername);
-      if (!current) throw new AccountManagementError(`User "${currentUsername}" does not exist.`, 404);
-      if (currentUsername === req.user.username) {
-        throw new AccountManagementError('Edit your own password separately; another admin must change your account details.', 409);
-      }
+    const user = await updateUser(currentUsername, {
+      username: body.username,
+      role: body.role,
+      clientSlug,
+      isActive: body.is_active,
+    });
+    res.json({ user });
+  } catch (error) {
+    respondUserManagementError(res, `PATCH /api/admin/users/${req.params.username}`, error);
+  }
+});
 
-      const role = body.role ?? current.role;
-      const clientSlug = role === 'client'
-        ? body.client_slug ?? current.client_slug
-        : null;
-      if (role === 'client') await requireClientProfile(clientSlug);
+app.put('/api/admin/users/:username/password', requireAdmin, async (req, res) => {
+  try {
+    const password = req.body?.password;
+    await resetUserPassword(req.params.username, password);
+    res.status(204).end();
+  } catch (error) {
+    respondUserManagementError(res, `PUT /api/admin/users/${req.params.username}/password`, error);
+  }
+});
 
-      const user = await updateUser(currentUsername, {
-        username: body.username,
-        role: body.role,
-        clientSlug,
-        isActive: body.is_active,
-      });
-      res.json({ user });
-    } catch (error) {
-      respondUserManagementError(res, `PATCH /api/admin/users/${req.params.username}`, error);
-    }
-  });
-
-  app.put('/api/admin/users/:username/password', requireAdmin, async (req, res) => {
-    try {
-      const password = req.body?.password;
-      await resetUserPassword(req.params.username, password);
-      res.status(204).end();
-    } catch (error) {
-      respondUserManagementError(res, `PUT /api/admin/users/${req.params.username}/password`, error);
-    }
-  });
-
-  app.delete('/api/admin/users/:username', requireAdmin, async (req, res) => {
-    try {
-      await deleteUser(req.params.username, req.user.username);
-      res.status(204).end();
-    } catch (error) {
-      respondUserManagementError(res, `DELETE /api/admin/users/${req.params.username}`, error);
-    }
-  });
-}
+app.delete('/api/admin/users/:username', requireAdmin, async (req, res) => {
+  try {
+    await deleteUser(req.params.username, req.user.username);
+    res.status(204).end();
+  } catch (error) {
+    respondUserManagementError(res, `DELETE /api/admin/users/${req.params.username}`, error);
+  }
+});
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  ROUTES — Clients
@@ -902,18 +885,21 @@ app.patch('/api/reports/:id/ai/summaries/:section', async (req, res) => {
       return res.status(404).json({ error: `No summary found for section "${section}"` });
     }
 
-    const { final: finalText, approved_by } = req.body;
+    const { final: finalText } = req.body;
     const entry = sections[section];
     if (finalText !== undefined) entry.final = finalText;
-    if (approved_by !== undefined) entry.approved_by = approved_by;
-    if (approved_by) entry.approved_at = new Date().toISOString();
+    const approvedBy = finalText !== undefined ? req.user.username : null;
+    if (approvedBy) {
+      entry.approved_by = approvedBy;
+      entry.approved_at = new Date().toISOString();
+    }
 
     await writeJSON(`reports/${id}/ai_summaries.json`, summaries);
 
     await appendAudit?.(id, {
-      action: approved_by ? 'summary_approved' : 'edit_summary',
+      action: approvedBy ? 'summary_approved' : 'edit_summary',
       target: `ai_summaries.${section}`,
-      details: { section, approved_by: approved_by || null },
+      details: { section, approved_by: approvedBy },
     });
 
     res.json(entry);
@@ -1023,19 +1009,15 @@ app.get('/api/reports/:id/audit', async (req, res) => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 await initStore();
-if (!STATIC_SNAPSHOT_MODE) {
-  await initUserStore();
-  validateSessionSecret();
-}
+await initUserStore();
+validateSessionSecret();
 
 const logServerStart = () => {
   const aiStatus = getAIStatus();
   console.log(`\nTALINO API running on http://localhost:${PORT}`);
   console.log(`AI: ${aiStatus.available ? `✓ ${aiStatus.provider} / ${aiStatus.model}` : '✗ ' + aiStatus.message}\n`);
 };
-const server = STATIC_SNAPSHOT_MODE
-  ? app.listen(PORT, '127.0.0.1', logServerStart)
-  : app.listen(PORT, logServerStart);
+const server = app.listen(PORT, logServerStart);
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {

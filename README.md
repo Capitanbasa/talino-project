@@ -5,8 +5,9 @@ Looker Studio report with a readable client view: campaign and LANU performance,
 social listening, and one plain-language AI summary per section that a human
 reviews and approves before it is shown.
 
-Built for the **ZYN Philippines** demo. User accounts are stored in BigQuery;
-report documents can use BigQuery or local JSON for development.
+Built for the **ZYN Philippines** demo. User accounts, reports, and report data
+are stored in BigQuery; the authenticated Express API is the only application
+path to that data.
 
 ---
 
@@ -52,35 +53,40 @@ Generate the session secret locally with:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-The server stores client documents in `documents`, report JSON rows in
-`report_documents`, and login accounts in `auth_users`. Each report row has a
-`client_slug`, `report_id`, `document_name`, and JSON-string `payload`, so
-reports from multiple clients share one table and remain queryable. Passwords
-are stored as per-user salted scrypt hashes; the signing secret stays in `.env`
-and is never stored in BigQuery.
+The server stores client profiles in `clients`, report metadata in `reports`,
+report sections in `report_data`, and login accounts in `auth_users`. Report
+sections use the business keys `client_slug`, `report_id`, and `data_type`
+(such as `kpis` or `mentions`) rather than filesystem paths or filenames.
+Flexible profile, metadata, and report-section values use BigQuery's native
+`JSON` type. Seed and source files can be retained in `sample_assets`.
+Passwords are stored as per-user salted scrypt hashes; the signing secret
+stays in `.env` and is never stored in BigQuery.
 
-Upload the current report data and seed JSON with:
+For an existing BigQuery dataset, copy data from the old `documents` and
+`report_documents` tables into the business tables before starting the updated
+server:
+
+```bash
+npm run migrate:bigquery:schema
+```
+
+The migration keeps the old tables as backups; verify the new tables before
+removing the legacy tables. For a fresh dataset, upload the local report data
+and seed JSON with:
 
 ```bash
 npm run migrate:bigquery
 ```
 
-This migration upserts every local JSON document under `data/store/` into
-BigQuery. Report files become separate rows in `report_documents`, keyed by
-`report_id` and `document_name`, with `client_slug` copied from `report.json`;
-client definitions such as `clients/zyn.json` remain in `documents`. Existing
-report rows in `documents` are removed after the migration succeeds. Seed
-assets are placed under `sample-assets/`. A client user's `client_slug` must
-match the `slug` in its `clients/<slug>.json` document and the `client` field on
-its reports; the account CLI checks that the client document exists.
-To also upload the raw source CSVs, run
-`npm run migrate:bigquery -- --include-source`. Back up or retain the local data
-before migrating. The campaign report data includes figures extracted from the
-ZYN client report; source CSVs may also contain internal links. Review the
-content and Cloud access controls before migrating. The app uses BigQuery as its
-source of truth after `DATA_BACKEND=bigquery`; it will not silently fall back to
-local JSON. The document payloads are JSON strings, queryable with
-`JSON_VALUE(PARSE_JSON(payload), '$.field')`.
+This migration upserts local JSON files under `data/store/` into the business
+tables and seed files into `sample_assets`. To also upload the raw source CSVs,
+run `npm run migrate:bigquery -- --include-source`. After migrating an existing
+BigQuery dataset, use `npm run migrate:bigquery -- --assets-only --include-source`
+to upload local seed/source assets without overwriting live client or report
+data. Source CSVs may contain internal links; review their contents and Cloud
+access controls before uploading. The app uses BigQuery as its source of truth
+after `DATA_BACKEND=bigquery`; it will not silently fall back to local JSON.
+The `profile`, `metadata`, and `payload` columns are native BigQuery JSON.
 
 ### User accounts
 
@@ -92,7 +98,8 @@ interactive prompt; never put passwords in command arguments or `.env`.
 # Create an admin (can access all clients and the workspace)
 npm run users:add -- --username admin --role admin
 
-# Create a client user restricted to one client slug
+# Create a client user restricted to one client slug. If that client does not
+# exist yet, the app creates a basic profile in BigQuery's shared `clients` table.
 npm run users:add -- --username client-user --role client --client zyn
 
 # Disable an account, re-enable it, or reset its password
@@ -108,15 +115,6 @@ cannot be disabled, demoted, or deleted. Client accounts can read reports only
 for their assigned client; only admins can access the workspace or make changes.
 API requests are authenticated with an HttpOnly, signed session cookie.
 Account disablement takes effect within 30 seconds for active sessions.
-
-If you ever need the seed data back in local JSON:
-
-```bash
-# Set DATA_BACKEND=json in .env first
-npm run demo:reset
-```
-
-Account authentication still requires BigQuery and ADC in local-JSON mode.
 
 Then open:
 
@@ -143,7 +141,7 @@ pending state until someone generates them.
 voice) across 12 sections: volume, sentiment, emotion, topics, drivers,
 objections, language, platform, geography, campaign share, top posts, and
 narratives. Every section is marked **Sample data** because the mentions are
-synthetic. All 12 summaries are pre-seeded so the demo works offline.
+synthetic. All 12 summaries are pre-seeded in BigQuery.
 
 **Workspace** — import CSVs, generate/approve AI summaries, inspect data quality,
 and read the audit log.
@@ -208,20 +206,23 @@ src/
 scripts/
   reset.js              Rebuilds the demo store from data/source-pdf
   migrate-bigquery.js   Uploads local reports and sample assets to BigQuery
+  migrate-bigquery-schema.js  Copies legacy BigQuery rows into business tables
   make-sample-listening.js  Seeded synthetic listening dataset
 data/
   source-pdf/           CSVs extracted from the client's report (see its README)
   seed/                 Committed sample AI output + mentions
-  store/                Runtime state (gitignored)
+  store/                Seed data used only by the BigQuery migration (gitignored)
 ```
 
 ### Storage
 
-User accounts are always stored in BigQuery, so ADC and `BIGQUERY_PROJECT_ID`
-must be configured even when developing with local report data. Report
-documents use atomic JSON files under `data/store/` when `DATA_BACKEND=json`,
-or JSON documents in the BigQuery `documents` table when
-`DATA_BACKEND=bigquery`.
+The app requires `DATA_BACKEND=bigquery`; it fails to start if a different
+backend is configured. The server uses Google ADC and `BIGQUERY_PROJECT_ID` to
+read and write the `clients`, `reports`, and `report_data` tables. Browser code
+only calls the authenticated Express API. It must not connect to BigQuery
+directly because that would expose server credentials and bypass access checks.
+Local seed files are used only by the explicit BigQuery migration scripts and
+are never a runtime fallback.
 
 ---
 
@@ -250,6 +251,7 @@ or JSON documents in the BigQuery `documents` table when
 | `npm run dev:client` | Vite only |
 | `npm run demo:reset` | Rebuild seed store |
 | `npm run migrate:bigquery` | Upload report and seed data |
+| `npm run migrate:bigquery:schema` | Copy legacy BigQuery data into business tables |
 | `npm run users:add -- --username <name> --role admin` | Add an admin account |
 | `npm run users:disable -- --username <name>` | Disable an account |
 | `npm run users:enable -- --username <name>` | Re-enable an account |
@@ -260,41 +262,14 @@ or JSON documents in the BigQuery `documents` table when
 
 ---
 
-## Deploying the demo (GitHub Pages)
+## Deployment
 
-`.github/workflows/deploy.yml` publishes a read-only copy on every push to `main`.
-Snapshot generation uses the local seeded JSON store in a loopback-only,
-read-only API mode, so it does not require BigQuery credentials or a session
-secret.
-
-1. In the repo, open **Settings → Pages → Build and deployment** and set
-   **Source** to **GitHub Actions**. A branch source serves the raw source
-   files, whose absolute `/src/...` references cannot run from `/talino/`.
-   The workflow can enable Pages automatically when `PAGES_ENABLEMENT_TOKEN`
-   is configured as a repository Actions secret. Use a token with Pages write
-   access (or a GitHub App token with `administration:write` and `pages:write`);
-   GitHub's default `GITHUB_TOKEN` cannot enable Pages. Alternatively, enable
-   Pages manually in Settings before running the workflow.
-2. Push to `main`. The workflow seeds the demo store, snapshots the API's read
-   responses into `public/demo-data/`, builds with `base=/talino/` and
-   `VITE_STATIC_DEMO=true`, then deploys `dist/`.
-
-The GitHub Pages site is **public and read-only**; BigQuery authentication and
-client-level access controls do not apply to static files. Do not publish
-private client data in that build. Pages has no Node server, so the client reads the
-JSON snapshot instead of `/api`: reports, charts, AI summaries and the audit
-log display normally, while importing CSVs, generating AI copy and approving
-summaries report that the demo build cannot write. Run `npm run demo` locally
-for the full workflow.
-
-To build locally the same way:
-
-```bash
-npm run demo:reset && npm run snapshot:static
-VITE_STATIC_DEMO=true npm run build && npm run preview
-```
-
-`BASE_PATH` overrides the `/talino/` sub-path when the repo is renamed.
+GitHub Pages publishing is disabled because it cannot run the authenticated
+Express API required for BigQuery access. Deploy the client and Express API
+behind the same origin on a trusted host that supports server-side Google ADC,
+configure the BigQuery project/dataset and session secret there, and route
+`/api` requests to the API. Static demo builds are rejected by Vite.
+Set `BASE_PATH` only if the client is served from a URL sub-path.
 
 ---
 
@@ -310,8 +285,8 @@ VITE_STATIC_DEMO=true npm run build && npm run preview
 
 ## Before this goes live
 
-1. Use the authenticated server build for private data; static GitHub Pages
-   snapshots are public.
+1. Deploy the authenticated API and client together (or configure a trusted API
+   origin); do not publish static snapshots of report data.
 2. Switch `AI_PROVIDER` to `claude` and confirm the client's data-processing
    terms.
 3. Remove or replace the synthetic listening dataset with a real export.
